@@ -770,4 +770,44 @@
     const n = await loadTokens([...ms]); if (n || !refreshTokens.done) renderAll(); refreshTokens.done = true;
     } finally { refreshTokens.busy = false; if (refreshTokens.again) setTimeout(refreshTokens, 0); }
   }
-  const SNAP_KEY = "cd_last_app
+  const SNAP_KEY = "cd_last_app", POLL_MS = 5000;
+  function useSnapshot(j, cached) {
+    if (j && j.bot) { try { localStorage.setItem(BOT_KEY, j.bot); } catch (e) {} } else if (j && !j.bot && botName()) j = Object.assign({}, j, { bot: botName() });  // bot name blank ~1 min after a desk restart
+    if (j && !j.action_url && actUrl.last && Date.now() - actUrl.lastT < 3 * 60e3) j = Object.assign({}, j, { action_url: actUrl.last });
+    if (j && j.action_url) { actUrl.last = j.action_url; actUrl.lastT = Date.now(); }
+    if (j && j.fx && num(j.fx.usd_per_eur)) FX = Number(j.fx.usd_per_eur);
+    RAW = j; S = viewOf(j); renderBookUI(); const age = (Date.now() - Date.parse(S.updatedAt || "")) / 1000; const b = $("error");
+    if (!cached && isFinite(age) && age > 15 * 60) { b.textContent = "Gegevens zijn " + Math.round(age / 60) + " min oud. De watchdog herstart de desk."; b.classList.remove("hidden"); } else b.classList.add("hidden");
+    renderAll();
+    if (!isLive() && !isStarted() && !refresh.asked) { refresh.asked = true; openDeposit(); }
+  }
+  async function refresh() {
+    if (!dataPath()) { $("login-panel").classList.remove("hidden"); return; }
+    if (refresh.busy) return; refresh.busy = true;
+    const ctl = "AbortController" in window ? new AbortController() : null, to = ctl ? setTimeout(() => ctl.abort(), 8000) : 0;
+    try {
+      const r = await fetch(dataUrl("app.json"), { cache: "no-store", signal: ctl ? ctl.signal : undefined }); if (!r.ok) throw new Error("http " + r.status);
+      const txt = await r.text(); refresh.fails = 0;
+      if (txt !== refresh.last) { refresh.last = txt; useSnapshot(JSON.parse(txt), false); try { localStorage.setItem(SNAP_KEY, txt); } catch (e) {} }
+      else $("error").classList.add("hidden");
+      if (!refreshTokens.done) refreshTokens();
+    } catch (e) { refresh.fails = (refresh.fails || 0) + 1; if (refresh.fails >= 2 || !S) { const b = $("error"); b.textContent = "Kon de demo-gegevens niet laden (" + (e.name === "AbortError" ? "timeout" : e.message) + "). Probeert opnieuw…"; b.classList.remove("hidden"); } }
+    finally { clearTimeout(to); refresh.busy = false; }
+  }
+  function loadCached() { try { const t = localStorage.getItem(SNAP_KEY); if (t && dataPath()) useSnapshot(JSON.parse(t), true); } catch (e) {} }
+  let pollT = 0;
+  function schedule() { clearTimeout(pollT); if (document.hidden) return; pollT = setTimeout(async () => { await refresh(); schedule(); }, POLL_MS); }
+  function wake() { if (document.hidden) { clearTimeout(pollT); return; } refresh().then(schedule); refreshTokens(); }
+  captureFromHash(); wire(); wirePush(); wireScrub();
+  refreshFeed(); setInterval(() => { if (!document.hidden) refreshFeed(); }, 10000);
+  setInterval(() => { if (!document.hidden && S) renderLiveScreen(); }, 5000);
+  if (savePair.just) setTimeout(() => toast("App gekoppeld", "Acties gaan nu direct naar de desk (geen Telegram-bevestiging)."), 600);
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register(new URL("sw.js?v=42", pageBase()).href, { updateViaCache: "none" }).then((reg) => reg.update().catch(() => {})).catch(() => {});
+    let rl = false; const had = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener("controllerchange", () => { if (rl || !had) return; rl = true; location.reload(); });
+  }
+  loadCached(); refresh().then(schedule);
+  setInterval(() => { if (!document.hidden) refreshTokens(); }, 30000);
+  tickClock(); setInterval(() => { if (!document.hidden) tickClock(); }, 10000);
+  document.addEventListener("visibilitychange", wake); addEventListener("pageshow", (e) => { if (e.persisted) wake(); }); addEventListener("online", wake);
+})();
